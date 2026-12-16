@@ -29,6 +29,8 @@ local SCROLLBAR = 24
 -- screen, into the view. They suit a view of one map up to the whole table.
 local NAME_INTO_VIEW = 12
 local SHEET_INTO_VIEW = 17
+-- And toward the player, as the window is in the upper half of the screen.
+local DOWN_INTO_VIEW = 4
 local HIGHLIGHT = {0.72, 0.6, 0.39}
 -- In seconds: how long rolled dice surely move, and when to stop waiting for
 -- one that never lies still.
@@ -223,7 +225,11 @@ local function spotInView(color, intoView)
     local pointer = color and Player[color].getPointerPosition()
     if not pointer then return self.getPosition() end
     local turn = math.rad(Player[color].getPointerRotation() - 180)
-    return {x = pointer.x - math.cos(turn) * intoView, y = pointer.y, z = pointer.z + math.sin(turn) * intoView}
+    return {
+        x = pointer.x - math.cos(turn) * intoView - math.sin(turn) * DOWN_INTO_VIEW,
+        y = pointer.y,
+        z = pointer.z + math.sin(turn) * intoView - math.cos(turn) * DOWN_INTO_VIEW,
+    }
 end
 
 -- The nearest place to a point where a piece lies flat, off the table's rim,
@@ -593,6 +599,10 @@ local function sizeXml(kind, label, side)
     })
 end
 
+-- Below the player's name, and above the game's key hints, which grow from the
+-- lower right corner.
+local CORNER = {rectAlignment = "UpperRight", offsetXY = "-24 -94"}
+
 local function windowXml()
     local rows = {}
     for i = 1, ROWS do
@@ -611,7 +621,7 @@ local function windowXml()
     end
     return node("Panel", {
         id = id("window"), active = "false", visibility = "Host", color = PAPER, outline = EDGE, outlineSize = "1 1",
-        width = 340, height = 486, rectAlignment = "MiddleRight", offsetXY = "-24 0",
+        width = 340, height = 486, rectAlignment = CORNER.rectAlignment, offsetXY = CORNER.offsetXY,
         allowDragging = "true", returnToOriginalPositionWhenReleased = "false",
     }, {
         node("Text", {
@@ -664,7 +674,7 @@ end
 -- The window while minimized, where its top right corner was.
 local function minimizedXml()
     return button("minimized", "PUMC", "openWindow", {
-        active = "false", visibility = "Host", rectAlignment = "MiddleRight", offsetXY = "-24 227",
+        active = "false", visibility = "Host", rectAlignment = CORNER.rectAlignment, offsetXY = CORNER.offsetXY,
         width = 72, height = 32, outline = EDGE, outlineSize = "1 1", tooltip = "Open PUM Companion",
     })
 end
