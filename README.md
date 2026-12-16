@@ -21,6 +21,8 @@ The dice at the top of the window turns sending rolls on and off. While it's gol
 
 **-** shrinks the window to a small **PUMC** button, and **X** closes it. To open it again after closing, click the object, or right-click the table and choose **PUM Companion**.
 
+Right-click a character and choose **Lay flat** to turn the figure into a flat token. Right-click a location's cover and choose **Stand up** to turn it into a figure, such as a marker on a larger map. Either can be turned back the same way. Battle maps and sheets always lie flat.
+
 Right-click a piece and choose **Refresh from PUM** after changing its picture in PUM Companion. The table's grid follows a map when you move it. After resizing one, right-click it and choose **Match grid**. Lock a map with **L** once it's where you want it.
 
 ## Good to know

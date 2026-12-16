@@ -97,6 +97,12 @@ local function writeNote(object, note)
     object.setGMNotes(JSON.encode({pumc = note}))
 end
 
+-- Characters stand as figures and the rest lies flat, unless swapped from the
+-- menu.
+local function stands(note) return (note.kind == "character") ~= (note.swapped == true) end
+
+local function canSwap(note) return note.kind == "character" or note.cover or note.swapped end
+
 local function whenLoaded(object, run)
     Wait.condition(function()
         if object ~= nil then run(object) end
@@ -114,7 +120,7 @@ end
 local function matchGrid(object)
     local note = noteOf(object)
     local grid = note and note.grid
-    if not grid then return end
+    if not grid or stands(note) then return end
     local turn = object.getRotation().y % 90
     if turn > 0.5 and turn < 89.5 then return false end
     local size = object.getBoundsNormalized().size
@@ -142,6 +148,7 @@ local function whenResting(object, run)
 end
 
 local refresh
+local swap
 local placeSheets
 local viewSheets
 
@@ -152,15 +159,28 @@ local function bind(object)
     if note.kind == "character" then
         object.addContextMenuItem("View sheet", function(color) viewSheets(note.id, color) end)
         object.addContextMenuItem("Place sheet", function(color) placeSheets(note.id, color, object.getPosition()) end)
-    elseif note.grid then
+    elseif note.grid and not stands(note) then
         object.addContextMenuItem("Match grid", function(color)
             if not matchGrid(object) then tell(color, "Turn the map straight to match its grid.") end
         end)
     end
+    if canSwap(note) then
+        object.addContextMenuItem(stands(note) and "Lay flat" or "Stand up", function() swap(object) end)
+    end
     object.addContextMenuItem("Refresh from PUM", function(color) refresh(object, color) end)
 end
 
-local function dress(object, kind, item, picture, grid)
+local function setPicture(object, note, url)
+    writeNote(object, note)
+    if stands(note) then
+        object.setCustomObject({image = url})
+    else
+        object.setCustomObject({image = url, type = 0, thickness = 0.1, stackable = false})
+    end
+end
+
+-- With the note it had, a piece stays as it was swapped.
+local function dress(object, kind, item, picture, grid, note)
     local name = item.name
     if kind == "sheet" and #item.sheets > 1 then
         for i, sheet in ipairs(item.sheets) do
@@ -169,15 +189,12 @@ local function dress(object, kind, item, picture, grid)
     end
     object.setName(name)
     object.setDescription(item.description or "")
-    writeNote(object, {
-        kind = kind, id = item.id, picture = picture.id,
+    note = note or {}
+    setPicture(object, {
+        kind = kind, id = item.id, picture = picture.id, cover = picture.cover,
         width = picture.width, height = picture.height, grid = grid,
-    })
-    if kind == "character" then
-        object.setCustomObject({image = picture.url})
-    else
-        object.setCustomObject({image = picture.url, type = 0, thickness = 0.1, stackable = false})
-    end
+        swapped = note.swapped, length = note.length, scale = note.scale,
+    }, picture.url)
 end
 
 local function askGrid(picture, color, run)
@@ -245,25 +262,31 @@ local function freeSpot(here, width, depth, taken)
     return flat or beside
 end
 
-local function takenAreas(withMaps)
+-- For a piece about to leave its place, neither it nor the maps under it count.
+local function takenAreas(withMaps, leaving)
     local taken = {}
+    local from = leaving and leaving.getPosition()
     for _, object in ipairs(getObjects()) do
         -- Pieces stand on maps and on what is locked down. A script's own zone
         -- is invisible and may span the whole table.
         local note = noteOf(object)
-        local isMap = note and note.kind == "map"
+        local isMap = note and note.kind == "map" and not stands(note)
         local isGround = (isMap and not withMaps) or (not isMap and object.getLock())
-        if not isGround and object.type ~= "Scripting" then
-            local bounds = object.getBounds()
+        local bounds = object.getBounds()
+        local isUnder = from and isMap and math.abs(from.x - bounds.center.x) < bounds.size.x / 2
+            and math.abs(from.z - bounds.center.z) < bounds.size.z / 2
+        if not isGround and not isUnder and object ~= leaving and object.type ~= "Scripting" then
             table.insert(taken, {x = bounds.center.x, z = bounds.center.z, width = bounds.size.x, depth = bounds.size.z})
         end
     end
     return taken
 end
 
+local function figureScale() return math.min(1, Grid.sizeX / CELL) * sizes.token end
+
 local function placeCharacter(character, color)
     if not character.portrait then return tell(color, character.name .. " has no picture.") end
-    local scale = math.min(1, Grid.sizeX / CELL) * sizes.token
+    local scale = figureScale()
     local spot = freeSpot(spotInView(color, NAME_INTO_VIEW), CELL * scale, CELL * scale, takenAreas())
     local position = {spot.x, spot.y + 2, spot.z}
     local object = spawnObject({
@@ -272,6 +295,58 @@ local function placeCharacter(character, color)
     })
     dress(object, "character", character, character.portrait)
     whenLoaded(object, bind)
+end
+
+-- An object can't change what it is, so another takes its place. A character
+-- keeps the size of its cell. A location's two sizes have nothing in common,
+-- and each comes back as it was.
+swap = function(object)
+    local note = noteOf(object)
+    local isMap = note.kind == "map"
+    local lies = stands(note)
+    local position, turn, locked = object.getPosition(), object.getRotation().y, object.getLock()
+    local bounds = object.getBounds()
+    local bottom = bounds.center.y - bounds.size.y / 2
+    local name, description, url = object.getName(), object.getDescription(), object.getCustomObject().image
+    local scale, length
+    if lies then
+        scale = object.getScale().x
+        length = isMap and (note.length or COVER_LENGTH * sizes.map) or CELL * scale
+        note.scale = scale
+    else
+        local size = object.getBoundsNormalized().size
+        length = math.max(size.x, size.z)
+        scale = isMap and (note.scale or figureScale()) or length / CELL
+        note.length = length
+    end
+    if lies and isMap then
+        local width, height = note.width or 3, note.height or 4
+        local unit = length / math.max(width, height)
+        local spot = freeSpot(position, width * unit + 0.5, height * unit + 0.5, takenAreas(true, object))
+        position = {x = spot.x, z = spot.z}
+    end
+    note.swapped = not note.swapped
+    object.destruct()
+    local other = spawnObject({
+        type = lies and "Custom_Tile" or "Figurine_Custom", position = {position.x, bottom + 1, position.z},
+        rotation = {0, turn, 0}, scale = lies and {1, 1, 1} or {scale, scale, scale}, sound = false,
+    })
+    other.setName(name)
+    other.setDescription(description)
+    setPicture(other, note, url)
+    whenLoaded(other, function()
+        if lies then
+            local size = other.getBoundsNormalized().size
+            local side = length / math.max(size.x, size.z)
+            other.setScale({side, 1, side})
+            if isMap then other.use_grid = false end
+        end
+        bind(other)
+        whenResting(other, function()
+            matchGrid(other)
+            if locked then other.setLock(true) end
+        end)
+    end)
 end
 
 local function piecesOnTable(kind, entityId)
@@ -408,7 +483,7 @@ refresh = function(object, color)
         if not picture then return tell(color, object.getName() .. " isn't in the open story anymore.") end
         local function apply(grid)
             if object == nil then return end
-            dress(object, note.kind, item, picture, grid)
+            dress(object, note.kind, item, picture, grid, note)
             whenLoaded(object.reload(), bind)
         end
         if isMap then askGrid(picture, color, apply) else apply() end
