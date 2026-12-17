@@ -1,8 +1,8 @@
 -- PUM Companion for Tabletop Simulator.
 -- Asks the PUM Companion app, on this computer, for the open story's
--- characters, locations and sheets, and puts them on the table. With the dice
--- button on, what is rolled here goes to the story's log. It changes nothing
--- else in the app.
+-- characters, locations, sheets and decks, and puts them on the table. With
+-- the dice button on, what is rolled here goes to the story's log. It changes
+-- nothing else in the app.
 
 local BASE_URL = "http://127.0.0.1:28733"
 -- The answers this script can read. The app says which one it speaks.
@@ -20,6 +20,8 @@ local COVER_LENGTH = 12
 -- the window's x1.
 local SHEET_SHORT = 2
 local SHEET_LONG = 3.2
+-- What Tabletop Simulator makes every card, however wide, at the window's x1.
+local CARD_HEIGHT = 3.1
 local SIZE_STEP, SIZE_LEAST, SIZE_MOST = 0.25, 0.25, 4
 -- The room the sheet view takes beside the window, on a screen 1080 high.
 local VIEW_WIDTH = 1440
@@ -47,7 +49,7 @@ local icons = nil
 -- The ones its buttons show already. An updated app may bring more.
 local shownIcons = {}
 -- How large the next pieces come, set in the window and kept with this object.
-local sizes = {token = 1, sheet = 1, map = 1}
+local sizes = {token = 1, sheet = 1, map = 1, card = 1}
 -- Whether dice rolled on the table go to the log, kept with this object too.
 local sendsRolls = false
 -- The dice still rolling, by the color that rolled them.
@@ -156,7 +158,8 @@ local viewSheets
 
 local function bind(object)
     local note = noteOf(object)
-    if not note then return end
+    -- A deck on the table is played with: its cards don't go back and forth.
+    if not note or note.kind == "deck" then return end
     object.clearContextMenu()
     if note.kind == "character" then
         object.addContextMenuItem("View sheet", function(color) viewSheets(note.id, color) end)
@@ -423,6 +426,47 @@ local function placeMap(location, map, color, intoView)
     end)
 end
 
+-- The whole deck, face down. What is drawn from it here stays here. A card
+-- shapes itself to its front.
+local function placeDeck(deck, color)
+    local there = piecesOnTable("deck", deck.id)
+    if #there > 0 then
+        for _, object in ipairs(there) do object.highlightOn(HIGHLIGHT, 3) end
+        return lookAtAll(there, color)
+    end
+    local near = spotInView(color, NAME_INTO_VIEW)
+    ask(deck.url, function(answer)
+        local cards = answer.cards or {}
+        if #cards == 0 then return tell(color, deck.name .. " has no pictures in PUM Companion.") end
+        local scale, widest = sizes.card, 0
+        local flat = {rotX = 0, rotY = 180, rotZ = 180, scaleX = scale, scaleY = 1, scaleZ = scale}
+        local ids, pictures, inside = {}, {}, {}
+        for i, card in ipairs(cards) do
+            widest = math.max(widest, (card.width or 5) / (card.height or 7))
+            -- A card's number tells which picture it has: each has its own.
+            local picture = {
+                FaceURL = card.face, BackURL = card.back, NumWidth = 1, NumHeight = 1, BackIsHidden = true, UniqueBack = false,
+            }
+            ids[i] = i * 100
+            pictures[tostring(i)] = picture
+            inside[i] = {
+                Name = "CardCustom", CardID = i * 100, CustomDeck = {[tostring(i)] = picture}, Transform = flat,
+                Hands = true, HideWhenFaceDown = true,
+            }
+        end
+        -- One card is no deck.
+        local data = #cards == 1 and inside[1] or {
+            Name = "Deck", DeckIDs = ids, CustomDeck = pictures, ContainedObjects = inside, Transform = flat,
+            HideWhenFaceDown = true,
+        }
+        data.Nickname = deck.name
+        data.GMNotes = JSON.encode({pumc = {kind = "deck", id = deck.id}})
+        local spot = freeSpot(near, CARD_HEIGHT * widest * scale + 0.5, CARD_HEIGHT * scale + 0.5, takenAreas())
+        local object = spawnObjectData({data = data, position = {spot.x, spot.y + 1 + #cards * 0.01, spot.z}, sound = false})
+        whenLoaded(object, function() object.highlightOn(HIGHLIGHT, 3) end)
+    end, function(failure) tell(color, failure) end)
+end
+
 local function sheetScale(width, height)
     return sizes.sheet * math.min(SHEET_SHORT / math.min(width, height), SHEET_LONG / math.max(width, height))
 end
@@ -641,11 +685,15 @@ local function windowXml()
         button("close", "X", "onClose", {
             rectAlignment = "UpperRight", offsetXY = "-16 -12", width = 28, height = 28, tooltip = "Close",
         }),
+        -- The decks' icon beside them takes some of their width.
         button("characters", "Characters", "onTab", {
             rectAlignment = "UpperLeft", offsetXY = "16 -50", width = 150, height = 32,
         }),
         button("locations", "Locations", "onTab", {
             rectAlignment = "UpperRight", offsetXY = "-16 -50", width = 150, height = 32,
+        }),
+        iconButton("decks", "", "onTab", "Decks", {
+            rectAlignment = "UpperRight", offsetXY = "-16 -50", width = 32, height = 32, active = "false",
         }),
         node("InputField", {
             id = id("search"), onValueChanged = handler("onSearch"), placeholder = "Search", fontSize = 15,
@@ -667,6 +715,9 @@ local function windowXml()
         }),
         node("Panel", {id = id("mapSizes"), rectAlignment = "LowerCenter", offsetXY = "0 14", width = 308, height = 28}, {
             sizeXml("map", "Map", "MiddleLeft"),
+        }),
+        node("Panel", {id = id("cardSizes"), rectAlignment = "LowerCenter", offsetXY = "0 14", width = 308, height = 28}, {
+            sizeXml("card", "Card", "MiddleLeft"),
         }),
     })
 end
@@ -751,6 +802,10 @@ local function entries()
         for _, character in ipairs(story.characters) do add({label = character.name, item = character}) end
         return list
     end
+    if tab == "decks" then
+        for _, deck in ipairs(story.decks or {}) do add({label = deck.name, item = deck, isDeck = true}) end
+        return list
+    end
     for _, location in ipairs(story.locations) do
         for i, map in ipairs(location.maps) do
             local label = location.name
@@ -778,6 +833,7 @@ local function showIcons()
         UI.setAttribute(id("rollsBox"), "offsetXY", "-118 -12")
         UI.setAttribute(id("title"), "width", 172)
     end
+    showIcon("decks", icons.decks)
     for i = 1, ROWS do
         for name, url in pairs({["rowView" .. i] = icons.view, ["rowSheet" .. i] = icons.sheet, ["rowCover" .. i] = icons.cover}) do
             showIcon(name, url)
@@ -793,13 +849,25 @@ local function showRolls()
     UI.setAttribute(id("rollsIcon"), "color", sendsRolls and EDGE or FADED)
 end
 
+-- An app without the Decks & Cards extra sends none, and has no button for them.
+local function showDecksTab()
+    local has = story ~= nil and story.decks ~= nil
+    if tab == "decks" and story and not has then tab = "characters" end
+    UI.setAttribute(id("decksBox"), "active", has and "true" or "false")
+    UI.setAttribute(id("decksIcon"), "color", tab == "decks" and EDGE or INK)
+    for _, name in ipairs({"characters", "locations"}) do UI.setAttribute(id(name), "width", has and 130 or 150) end
+    UI.setAttribute(id("locations"), "offsetXY", has and "-56 -50" or "-16 -50")
+end
+
 local function show(message)
+    showDecksTab()
     local list = message and {} or entries()
     local pages = math.max(1, math.ceil(#list / ROWS))
     page = math.max(1, math.min(page, pages))
     if not message and #list == 0 then
         if query ~= "" then message = "No matches."
         elseif tab == "characters" then message = "This story has no characters yet."
+        elseif tab == "decks" then message = "This story has no decks in play. Add them under Tables & Cards in PUM Companion."
         else message = "This story has no locations yet." end
     end
     showIcons()
@@ -808,7 +876,7 @@ local function show(message)
         local entry = list[(page - 1) * ROWS + i]
         if entry then UI.setAttribute(id("row" .. i), "text", entry.label) end
         UI.setAttribute(id("line" .. i), "active", entry and "true" or "false")
-        local hasSheet = entry and not entry.map and #entry.item.sheets > 0
+        local hasSheet = entry and entry.item.sheets and #entry.item.sheets > 0
         UI.setAttribute(id("rowSheet" .. i .. "Box"), "active", hasSheet and "true" or "false")
         UI.setAttribute(id("rowView" .. i .. "Box"), "active", hasSheet and "true" or "false")
         local hasCover = entry and entry.map and entry.item.cover
@@ -818,6 +886,7 @@ local function show(message)
     UI.setAttribute(id("status"), "active", message and "true" or "false")
     UI.setAttribute(id("sizes"), "active", tab == "characters" and "true" or "false")
     UI.setAttribute(id("mapSizes"), "active", tab == "locations" and "true" or "false")
+    UI.setAttribute(id("cardSizes"), "active", tab == "decks" and "true" or "false")
     for kind, size in pairs(sizes) do UI.setValue(id(kind .. "Value"), "x" .. size) end
     UI.setValue(id("title"), story and story.story or "PUM Companion")
     UI.setAttribute(id("characters"), "textColor", tab == "characters" and EDGE or INK)
@@ -892,7 +961,7 @@ function onRolls(player)
 end
 
 function onTab(_, _, pressed)
-    tab = pressed == id("locations") and "locations" or "characters"
+    tab = pressed == id("decks") and "decks" or pressed == id("locations") and "locations" or "characters"
     page = 1
     if story then show() else load() end
 end
@@ -912,7 +981,9 @@ function onRow(player, _, pressed)
     local row = tonumber(pressed:match("row(%d+)$"))
     local entry = row and entries()[(page - 1) * ROWS + row]
     if not entry then return end
-    if entry.map then placeMap(entry.item, entry.map, player.color, NAME_INTO_VIEW) else placeCharacter(entry.item, player.color) end
+    if entry.isDeck then placeDeck(entry.item, player.color)
+    elseif entry.map then placeMap(entry.item, entry.map, player.color, NAME_INTO_VIEW)
+    else placeCharacter(entry.item, player.color) end
 end
 
 function onViewClose() UI.setAttribute(id("view"), "active", "false") end
